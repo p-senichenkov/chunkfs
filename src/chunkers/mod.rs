@@ -41,6 +41,7 @@ mod config;
 mod fast;
 mod fixed_size;
 mod gear;
+mod hcrbocdc;
 mod leap;
 mod quickcdc;
 mod rabin;
