@@ -30,7 +30,7 @@ pub use config::{ChunkerConfig, ChunkerConfigError};
 pub use fast::FastChunker;
 pub use fixed_size::FSChunker;
 pub use gear::{GearChunker, GearConfig, GearConfigError};
-pub use hcrbocdc::{HcrboChunker, MaskSchedule};
+pub use hcrbocdc::{HcrboChunker, HcrboStats, MaskSchedule};
 pub use leap::LeapChunker;
 pub use quickcdc::{QuickCdcConfig, QuickCdcConfigError, QuickCdcStats, QuickChunker};
 pub use rabin::RabinChunker;

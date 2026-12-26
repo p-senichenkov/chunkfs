@@ -31,6 +31,17 @@ impl MaskSchedule {
     }
 }
 
+/// Per-version work, including repeated scans of provisional buffer tails.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HcrboStats {
+    /// Confirmed historical jumps, including a verified final chunk at EOF.
+    pub reused_boundaries: usize,
+    /// Bytes processed by the fallback boundary search, excluding jump checks.
+    pub scanned_bytes: u64,
+    /// Bytes supplied to SHA-256, including failed candidate checks.
+    pub hashed_bytes: u64,
+}
+
 /// Keep one instance per file and call [`Self::finish_version`] after each version.
 #[derive(Debug)]
 pub struct HcrboChunker {
@@ -41,7 +52,8 @@ pub struct HcrboChunker {
     current: ReuseIndex,
     confirmed_bytes: usize,
     anchor: Option<ChunkId>,
-    tail: Option<Entry>,
+    tail: Option<(Entry, bool)>,
+    stats: HcrboStats,
 }
 
 impl HcrboChunker {
@@ -69,18 +81,22 @@ impl HcrboChunker {
             confirmed_bytes: 0,
             anchor: None,
             tail: None,
+            stats: HcrboStats::default(),
         }
     }
 
     /// Commit the provisional last chunk and promote this version to history.
     /// Call exactly once per version, including empty files. No bytes are emitted here.
-    pub fn finish_version(&mut self) {
-        if let Some(tail) = self.tail.take() {
+    /// Return the completed version's counters and reset them for the next version.
+    pub fn finish_version(&mut self) -> HcrboStats {
+        if let Some((tail, reused)) = self.tail.take() {
+            self.stats.reused_boundaries += usize::from(reused);
             self.current.push(tail);
         }
         self.history = std::mem::take(&mut self.current);
         self.confirmed_bytes = 0;
         self.anchor = None;
+        std::mem::take(&mut self.stats)
     }
 
     fn update(&self, fp: Fingerprint, byte: u8) -> Fingerprint {
@@ -117,22 +133,23 @@ impl HcrboChunker {
             .predict_next(self.anchor?, self.confirmed_bytes)
     }
 
-    fn cut(&self, data: &[u8]) -> (Entry, Option<ChunkId>) {
+    fn cut(&mut self, data: &[u8]) -> (Entry, Option<ChunkId>, bool) {
         let mut candidate_hash = None;
         if let Some((id, chunk)) = self.expected() {
             let expected = self.history.get(id);
             let length = chunk.length();
             if data.len() < length {
                 // Wait for the rest of the candidate before accepting any boundary.
-                return (self.entry(data, self.fingerprint(data)), None);
+                return (self.entry(data, self.fingerprint(data)), None, false);
             }
             let candidate = &data[..length];
             if (length >= self.sizes.min || length == data.len())
                 && self.fingerprint(candidate) == expected.fp
             {
+                self.stats.hashed_bytes += length as u64;
                 let hash = Sha256::digest(candidate).into();
                 if hash == expected.hash {
-                    return (Entry { chunk, ..*expected }, Some(id));
+                    return (Entry { chunk, ..*expected }, Some(id), true);
                 }
                 candidate_hash = Some((length, hash));
             }
@@ -140,10 +157,14 @@ impl HcrboChunker {
 
         // A failed jump consumes nothing. Scan from the last confirmed boundary.
         let (length, fp) = self.scan(data);
+        self.stats.scanned_bytes += length as u64;
         let hash = candidate_hash
             .filter(|(size, _)| *size == length)
             .map(|(_, hash)| hash)
-            .unwrap_or_else(|| Sha256::digest(&data[..length]).into());
+            .unwrap_or_else(|| {
+                self.stats.hashed_bytes += length as u64;
+                Sha256::digest(&data[..length]).into()
+            });
         let matched = self.history.matches(fp, &hash).next();
         (
             Entry {
@@ -152,10 +173,12 @@ impl HcrboChunker {
                 hash,
             },
             matched,
+            false,
         )
     }
 
-    fn entry(&self, data: &[u8], fp: Fingerprint) -> Entry {
+    fn entry(&mut self, data: &[u8], fp: Fingerprint) -> Entry {
+        self.stats.hashed_bytes += data.len() as u64;
         Entry {
             chunk: Chunk::new(self.confirmed_bytes, data.len()),
             fp,
@@ -168,13 +191,14 @@ impl Chunker for HcrboChunker {
     fn chunk_data(&mut self, data: &[u8], mut chunks: Vec<Chunk>) -> Vec<Chunk> {
         let mut offset = 0;
         while offset < data.len() {
-            let (entry, matched) = self.cut(&data[offset..]);
+            let (entry, matched, reused) = self.cut(&data[offset..]);
             let length = entry.chunk.length();
             chunks.push(Chunk::new(offset, length));
             offset += length;
             if offset == data.len() {
-                self.tail = Some(entry);
+                self.tail = Some((entry, reused));
             } else {
+                self.stats.reused_boundaries += usize::from(reused);
                 self.current.push(entry);
                 self.confirmed_bytes += length;
                 self.anchor = matched;
@@ -220,6 +244,27 @@ mod tests {
         assert_eq!(start, data.len());
         chunker.finish_version();
         result
+    }
+
+    #[test]
+    fn counters_reset_and_only_count_confirmed_jumps() {
+        let mut cdc = chunker();
+        let data = [42; 1024];
+        let chunks = cdc.chunk_data(&data, Vec::new());
+        let initial = cdc.finish_version();
+        assert_eq!(initial.scanned_bytes, 1024);
+        assert_eq!(initial.hashed_bytes, 1024);
+        assert_eq!(initial.reused_boundaries, 0);
+
+        // The writer resubmits the provisional chunk even if its jump succeeded.
+        let first = &data[chunks[0].range()];
+        cdc.chunk_data(first, Vec::new());
+        assert_eq!(cdc.chunk_data(&data, Vec::new()), chunks);
+        let repeat = cdc.finish_version();
+        assert_eq!(repeat.reused_boundaries, chunks.len());
+        assert_eq!(repeat.scanned_bytes, 0);
+        assert_eq!(repeat.hashed_bytes, (data.len() + first.len()) as u64);
+        assert_eq!(cdc.finish_version(), HcrboStats::default());
     }
 
     #[test]
@@ -296,7 +341,7 @@ mod tests {
         data[0] = 1;
         assert_eq!(cdc.fingerprint(&data), old.fp);
         cdc.schedule.masks = [0; 4];
-        let (entry, matched) = cdc.cut(&data);
+        let (entry, matched, _) = cdc.cut(&data);
         assert_eq!(entry.chunk, Chunk::new(0, cdc.sizes.min));
         assert_eq!(matched, None);
     }

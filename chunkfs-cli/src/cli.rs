@@ -1,8 +1,8 @@
 use chunkfs::bench::{CDCFixture, Dataset, MeasureResult};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
-    seq, ChunkerConfig, FSChunker, FastChunker, GearChunker, LeapChunker, QuickCdcConfig, QuickChunker,
-    RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
+    seq, ChunkerConfig, FSChunker, FastChunker, GearChunker, HcrboChunker, LeapChunker,
+    QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
@@ -41,6 +41,9 @@ enum CliChunker {
     FixedSize,
     Fast,
     Gear,
+    #[value(name = "hcrbocdc")]
+    #[serde(rename = "hcrbocdc")]
+    HcrboCdc,
     Quick,
 }
 
@@ -73,6 +76,9 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::FixedSize => FSChunker::new(params.min).into(),
         CliChunker::Fast => FastChunker::new(params).into(),
         CliChunker::Gear => GearChunker::new(params)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+            .into(),
+        CliChunker::HcrboCdc => HcrboChunker::new(params)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
             .into(),
         CliChunker::Quick => {
