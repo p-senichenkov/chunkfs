@@ -29,6 +29,14 @@ impl ReuseIndex {
         Self::default()
     }
 
+    pub fn first(&self) -> Option<ChunkId> {
+        self.entries.first().map(|_| ChunkId(0))
+    }
+
+    pub fn get(&self, id: ChunkId) -> &Entry {
+        &self.entries[id.0]
+    }
+
     /// Append a confirmed chunk. The caller must withhold provisional buffer tails.
     pub fn push(&mut self, entry: Entry) -> ChunkId {
         let id = ChunkId(self.entries.len());
@@ -56,13 +64,13 @@ impl ReuseIndex {
         self.entries.get(id.0 + 1)
     }
 
-    /// Predict the successor in the new version, starting at its current boundary.
+    /// Return the successor's historical ID and its predicted range in the new version.
     /// Returns None at the end of history or if the predicted end overflows.
     /// The caller must verify the candidate against the new data.
-    pub fn predict_next(&self, id: ChunkId, current_end: usize) -> Option<Chunk> {
+    pub fn predict_next(&self, id: ChunkId, current_end: usize) -> Option<(ChunkId, Chunk)> {
         let length = self.next(id)?.chunk.length();
         current_end.checked_add(length)?;
-        Some(Chunk::new(current_end, length))
+        Some((ChunkId(id.0 + 1), Chunk::new(current_end, length)))
     }
 }
 
@@ -137,7 +145,7 @@ mod tests {
             hash: [1; 32],
         });
         index.push(anchor);
-        index.push(Entry {
+        let successor = index.push(Entry {
             chunk: Chunk {
                 offset: 15,
                 length: 4,
@@ -150,7 +158,8 @@ mod tests {
         for (offset, expected) in [(12, 17..21), (8, 13..17)] {
             let current = Chunk::new(offset, anchor.chunk.length());
             let id = index.matches(anchor.fp, &anchor.hash).next().unwrap();
-            let predicted = index.predict_next(id, current.range().end).unwrap();
+            let (next_id, predicted) = index.predict_next(id, current.range().end).unwrap();
+            assert_eq!(next_id, successor);
             assert_eq!(predicted.range(), expected);
         }
     }
@@ -183,8 +192,8 @@ mod tests {
             hash: [3; 32],
         });
 
-        assert_eq!(index.predict_next(c, 17), Some(Chunk::new(17, 4)));
-        assert_eq!(index.predict_next(c, 13), Some(Chunk::new(13, 4)));
+        assert_eq!(index.predict_next(c, 17), Some((d, Chunk::new(17, 4))));
+        assert_eq!(index.predict_next(c, 13), Some((d, Chunk::new(13, 4))));
         assert_eq!(index.predict_next(c, usize::MAX - 3), None);
         assert_eq!(index.predict_next(d, 19), None);
     }
