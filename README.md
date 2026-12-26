@@ -53,6 +53,10 @@ QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--c
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
 
+Gear is available as `chunkers::{GearChunker, GearConfig}` and CLI `--chunker gear`.
+Its paper reference, experiment methodology and results are in
+[benchmarks/gear.md](benchmarks/gear.md).
+
 ### Chunk sizes
 
 `chunkers::ChunkerConfig` holds the minimum, average and maximum chunk size in bytes and guarantees
