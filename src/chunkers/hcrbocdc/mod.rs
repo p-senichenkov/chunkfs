@@ -42,7 +42,7 @@ pub struct HcrboStats {
     pub hashed_bytes: u64,
 }
 
-/// Keep one instance per file and call [`Self::finish_version`] after each version.
+/// HcrboCDC chunker with boundary history from the preceding file version.
 #[derive(Debug)]
 pub struct HcrboChunker {
     sizes: SizeParams,
@@ -54,6 +54,7 @@ pub struct HcrboChunker {
     anchor: Option<ChunkId>,
     tail: Option<(Entry, bool)>,
     stats: HcrboStats,
+    last_stats: HcrboStats,
 }
 
 impl HcrboChunker {
@@ -82,21 +83,13 @@ impl HcrboChunker {
             anchor: None,
             tail: None,
             stats: HcrboStats::default(),
+            last_stats: HcrboStats::default(),
         }
     }
 
-    /// Commit the provisional last chunk and promote this version to history.
-    /// Call exactly once per version, including empty files. No bytes are emitted here.
-    /// Return the completed version's counters and reset them for the next version.
-    pub fn finish_version(&mut self) -> HcrboStats {
-        if let Some((tail, reused)) = self.tail.take() {
-            self.stats.reused_boundaries += usize::from(reused);
-            self.current.push(tail);
-        }
-        self.history = std::mem::take(&mut self.current);
-        self.confirmed_bytes = 0;
-        self.anchor = None;
-        std::mem::take(&mut self.stats)
+    /// Counters for the last completed version, or zeroes before the first one.
+    pub fn last_version_stats(&self) -> HcrboStats {
+        self.last_stats
     }
 
     fn update(&self, fp: Fingerprint, byte: u8) -> Fingerprint {
@@ -188,6 +181,17 @@ impl HcrboChunker {
 }
 
 impl Chunker for HcrboChunker {
+    fn finish_version(&mut self) {
+        if let Some((tail, reused)) = self.tail.take() {
+            self.stats.reused_boundaries += usize::from(reused);
+            self.current.push(tail);
+        }
+        self.history = std::mem::take(&mut self.current);
+        self.confirmed_bytes = 0;
+        self.anchor = None;
+        self.last_stats = std::mem::take(&mut self.stats);
+    }
+
     fn chunk_data(&mut self, data: &[u8], mut chunks: Vec<Chunk>) -> Vec<Chunk> {
         let mut offset = 0;
         while offset < data.len() {
@@ -251,7 +255,8 @@ mod tests {
         let mut cdc = chunker();
         let data = [42; 1024];
         let chunks = cdc.chunk_data(&data, Vec::new());
-        let initial = cdc.finish_version();
+        cdc.finish_version();
+        let initial = cdc.last_version_stats();
         assert_eq!(initial.scanned_bytes, 1024);
         assert_eq!(initial.hashed_bytes, 1024);
         assert_eq!(initial.reused_boundaries, 0);
@@ -260,11 +265,13 @@ mod tests {
         let first = &data[chunks[0].range()];
         cdc.chunk_data(first, Vec::new());
         assert_eq!(cdc.chunk_data(&data, Vec::new()), chunks);
-        let repeat = cdc.finish_version();
+        cdc.finish_version();
+        let repeat = cdc.last_version_stats();
         assert_eq!(repeat.reused_boundaries, chunks.len());
         assert_eq!(repeat.scanned_bytes, 0);
         assert_eq!(repeat.hashed_bytes, (data.len() + first.len()) as u64);
-        assert_eq!(cdc.finish_version(), HcrboStats::default());
+        cdc.finish_version();
+        assert_eq!(cdc.last_version_stats(), HcrboStats::default());
     }
 
     #[test]
