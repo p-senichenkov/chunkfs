@@ -60,3 +60,8 @@ harness = false
 [[bench]]
 name = "gear"
 harness = false
+
+[[bench]]
+name = "hcrbocdc"
+harness = false
+required-features = ["chunkers", "bench"]
