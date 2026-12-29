@@ -1,7 +1,7 @@
 //! Compare complete backup chains. See benchmarks/hcrbocdc.md for measurement definitions.
 use chunkfs::bench::generator::{DatasetGenerator, DatasetKind, SeededGenerator, SeededParameters};
-use chunkfs::bench::incremental::{measure, IncrementalScenario, Version};
-use chunkfs::chunkers::{FastChunker, GearChunker, HcrboChunker, HcrboStats, SizeParams};
+use chunkfs::bench::incremental::{chunk_version, measure, IncrementalScenario, Version};
+use chunkfs::chunkers::{ChunkerConfig, FastChunker, GearChunker, HcrboChunker, HcrboStats};
 use chunkfs::{Chunker, MB};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -9,11 +9,6 @@ use std::collections::HashSet;
 use std::io;
 use std::time::Instant;
 
-const SIZES: SizeParams = SizeParams {
-    min: 2048,
-    avg: 8192,
-    max: 65536,
-};
 const SAMPLES: usize = 7;
 
 #[derive(Serialize)]
@@ -43,7 +38,7 @@ fn compare<C: Chunker>(
     versions: &[Version],
     name: &'static str,
     make: impl Fn() -> C,
-    finish: impl Fn(&mut C) -> Option<HcrboStats>,
+    stats_of: impl Fn(&C) -> Option<HcrboStats>,
     writer: &mut csv::Writer<impl io::Write>,
 ) -> io::Result<()> {
     // Replay the entire chain so every timed version sees precisely its predecessor.
@@ -56,8 +51,8 @@ fn compare<C: Chunker>(
     let mut version = 0;
     let rows = measure(versions, name, |data| {
         let start = Instant::now();
-        let chunks = cdc.chunk_data(data, Vec::new());
-        let counters = finish(&mut cdc);
+        let chunks = chunk_version(&mut cdc, data);
+        let counters = stats_of(&cdc);
         times[version].push(start.elapsed().as_nanos());
         version += 1;
 
@@ -76,8 +71,8 @@ fn compare<C: Chunker>(
         for (i, version) in versions.iter().enumerate() {
             let data = std::fs::read(&version.dataset.path)?;
             let start = Instant::now();
-            let chunks = cdc.chunk_data(&data, Vec::new());
-            let counters = finish(&mut cdc);
+            let chunks = chunk_version(&mut cdc, &data);
+            let counters = stats_of(&cdc);
             times[i].push(start.elapsed().as_nanos());
             assert_eq!(counters, stats[i].0);
             std::hint::black_box(chunks);
@@ -115,6 +110,7 @@ fn compare<C: Chunker>(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let sizes = ChunkerConfig::new(2048, 8192, 65536).unwrap();
     let dir = tempfile::tempdir()?;
     let base = SeededGenerator::new(42).generate(SeededParameters::new(
         dir.path().join("v0"),
@@ -132,21 +128,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     compare(
         &versions,
         "HcrboCDC",
-        || HcrboChunker::new(SIZES).unwrap(),
-        |c| Some(c.finish_version()),
+        || HcrboChunker::new(sizes),
+        |c| Some(c.last_version_stats()),
         &mut writer,
     )?;
     compare(
         &versions,
         "Gear",
-        || GearChunker::new(SIZES).unwrap(),
+        || GearChunker::new(sizes.into()).unwrap(),
         |_| None,
         &mut writer,
     )?;
     compare(
         &versions,
         "FastCDC",
-        || FastChunker::new(SIZES),
+        || FastChunker::new(sizes.into()),
         |_| None,
         &mut writer,
     )?;

@@ -1,15 +1,10 @@
 //! Run with cargo run --release --features chunkers --example hcrbocdc-compare.
-use chunkfs::chunkers::{FastChunker, GearChunker, HcrboChunker, HcrboStats, SizeParams};
+use chunkfs::bench::incremental::chunk_version;
+use chunkfs::chunkers::{ChunkerConfig, FastChunker, GearChunker, HcrboChunker, HcrboStats};
 use chunkfs::Chunker;
 use rand::{RngCore, SeedableRng};
 use std::collections::HashSet;
 use std::time::Instant;
-
-const SIZES: SizeParams = SizeParams {
-    min: 2048,
-    avg: 8192,
-    max: 65536,
-};
 
 fn compare<C: Chunker>(
     scenario: &str,
@@ -17,7 +12,7 @@ fn compare<C: Chunker>(
     base: &[u8],
     edited: &[u8],
     make: impl Fn() -> C,
-    finish: impl Fn(&mut C) -> Option<HcrboStats>,
+    stats_of: impl Fn(&C) -> Option<HcrboStats>,
 ) {
     let mut times = [0; 7];
     let mut old = Vec::new();
@@ -25,11 +20,10 @@ fn compare<C: Chunker>(
     let mut stats = None;
     for elapsed in &mut times {
         let mut cdc = make();
-        old = cdc.chunk_data(base, Vec::new());
-        finish(&mut cdc);
+        old = chunk_version(&mut cdc, base);
         let start = Instant::now();
-        new = cdc.chunk_data(edited, Vec::new());
-        stats = finish(&mut cdc);
+        new = chunk_version(&mut cdc, edited);
+        stats = stats_of(&cdc);
         *elapsed = start.elapsed().as_nanos();
     }
     times.sort_unstable();
@@ -62,6 +56,7 @@ fn compare<C: Chunker>(
 }
 
 fn main() {
+    let sizes = ChunkerConfig::new(2048, 8192, 65536).unwrap();
     let mut base = vec![0; 16 * 1024 * 1024];
     rand::rngs::StdRng::seed_from_u64(42).fill_bytes(&mut base);
     println!("scenario,algorithm,bytes,chunks,reused_boundaries,scanned_bytes,sha256_bytes,reused_byte_fraction,median_ns,mib_per_second");
@@ -86,15 +81,15 @@ fn main() {
             "HcrboCDC",
             &base,
             &edited,
-            || HcrboChunker::new(SIZES).unwrap(),
-            |cdc| Some(cdc.finish_version()),
+            || HcrboChunker::new(sizes),
+            |cdc| Some(cdc.last_version_stats()),
         );
         compare(
             scenario,
             "Gear",
             &base,
             &edited,
-            || GearChunker::new(SIZES).unwrap(),
+            || GearChunker::new(sizes.into()).unwrap(),
             |_| None,
         );
         compare(
@@ -102,7 +97,7 @@ fn main() {
             "FastCDC",
             &base,
             &edited,
-            || FastChunker::new(SIZES),
+            || FastChunker::new(sizes.into()),
             |_| None,
         );
     }

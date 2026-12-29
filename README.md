@@ -58,6 +58,7 @@ Its paper reference, experiment methodology and results are in
 [benchmarks/gear.md](benchmarks/gear.md).
 
 HcrboCDC is available as `chunkers::HcrboChunker` and CLI `--chunker hcrbocdc`.
+See the [incremental experiment and results](benchmarks/hcrbocdc.md).
 
 ### Chunk sizes
 
