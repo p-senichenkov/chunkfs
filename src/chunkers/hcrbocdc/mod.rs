@@ -2,7 +2,7 @@
 
 mod reuse_index;
 
-use super::{GearChunker, GearConfigError, SizeParams};
+use super::{ChunkerConfig, GearChunker};
 use crate::{Chunk, Chunker};
 use reuse_index::{ChunkId, Entry, Fingerprint, ReuseIndex};
 use sha2::{Digest, Sha256};
@@ -45,7 +45,7 @@ pub struct HcrboStats {
 /// HcrboCDC chunker with boundary history from the preceding file version.
 #[derive(Debug)]
 pub struct HcrboChunker {
-    sizes: SizeParams,
+    sizes: ChunkerConfig,
     gear: [u64; 256],
     schedule: MaskSchedule,
     history: ReuseIndex,
@@ -58,24 +58,16 @@ pub struct HcrboChunker {
 }
 
 impl HcrboChunker {
-    /// Use experimental masks centered on the requested average size.
-    pub fn new(sizes: SizeParams) -> Result<Self, GearConfigError> {
-        let gear = GearChunker::new(sizes)?;
-        Ok(Self::from_gear(gear, MaskSchedule::experimental(sizes.avg)))
+    /// Create a fresh file history using validated sizes and the default mask schedule.
+    pub fn new(sizes: ChunkerConfig) -> Self {
+        Self::with_schedule(sizes, MaskSchedule::experimental(sizes.avg()))
     }
 
     /// The thresholds should be in ascending order.
-    pub fn with_schedule(
-        sizes: SizeParams,
-        schedule: MaskSchedule,
-    ) -> Result<Self, GearConfigError> {
-        Ok(Self::from_gear(GearChunker::new(sizes)?, schedule))
-    }
-
-    fn from_gear(gear: GearChunker, schedule: MaskSchedule) -> Self {
+    pub fn with_schedule(sizes: ChunkerConfig, schedule: MaskSchedule) -> Self {
         Self {
-            sizes: gear.sizes(),
-            gear: *gear.gear_table(),
+            sizes,
+            gear: *GearChunker::default().gear_table(),
             schedule,
             history: ReuseIndex::new(),
             current: ReuseIndex::new(),
@@ -105,11 +97,11 @@ impl HcrboChunker {
 
     fn scan(&self, data: &[u8]) -> (usize, Fingerprint) {
         let mut fp = 0;
-        for (i, &byte) in data.iter().take(self.sizes.max).enumerate() {
+        for (i, &byte) in data.iter().take(self.sizes.max()).enumerate() {
             fp = self.update(fp, byte);
             let length = i + 1;
-            if length == self.sizes.max
-                || (length >= self.sizes.min && fp & self.schedule.mask(length) == 0)
+            if length == self.sizes.max()
+                || (length >= self.sizes.min() && fp & self.schedule.mask(length) == 0)
             {
                 return (length, fp);
             }
@@ -136,7 +128,7 @@ impl HcrboChunker {
                 return (self.entry(data, self.fingerprint(data)), None, false);
             }
             let candidate = &data[..length];
-            if (length >= self.sizes.min || length == data.len())
+            if (length >= self.sizes.min() || length == data.len())
                 && self.fingerprint(candidate) == expected.fp
             {
                 self.stats.hashed_bytes += length as u64;
@@ -212,7 +204,7 @@ impl Chunker for HcrboChunker {
     }
 
     fn estimate_chunk_count(&self, data: &[u8]) -> usize {
-        data.len().div_ceil(self.sizes.avg)
+        data.len().div_ceil(self.sizes.avg())
     }
 }
 
@@ -221,12 +213,7 @@ mod tests {
     use super::*;
 
     fn chunker() -> HcrboChunker {
-        HcrboChunker::new(SizeParams {
-            min: 32,
-            avg: 128,
-            max: 512,
-        })
-        .unwrap()
+        HcrboChunker::new(ChunkerConfig::new(32, 128, 512).unwrap())
     }
 
     fn version(chunker: &mut HcrboChunker, data: &[u8], step: usize) -> Vec<Chunk> {
@@ -349,7 +336,7 @@ mod tests {
         assert_eq!(cdc.fingerprint(&data), old.fp);
         cdc.schedule.masks = [0; 4];
         let (entry, matched, _) = cdc.cut(&data);
-        assert_eq!(entry.chunk, Chunk::new(0, cdc.sizes.min));
+        assert_eq!(entry.chunk, Chunk::new(0, cdc.sizes.min()));
         assert_eq!(matched, None);
     }
 

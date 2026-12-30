@@ -1,7 +1,7 @@
 use chunkfs::bench::{CDCFixture, Dataset, MeasureResult};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
-    seq, ChunkerConfig, FSChunker, FastChunker, GearChunker, HcrboChunker, LeapChunker,
+    seq, ChunkerConfig, ChunkerRegistry, FSChunker, FastChunker, GearChunker, LeapChunker,
     QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
@@ -78,9 +78,8 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Gear => GearChunker::new(params)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
             .into(),
-        CliChunker::HcrboCdc => HcrboChunker::new(params)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
-            .into(),
+        CliChunker::HcrboCdc => ChunkerRegistry::get("hcrbocdc", sizes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
         CliChunker::Quick => {
             let mut config = QuickCdcConfig::new(sizes);
             if let Some(jump) = args.quick_jump {

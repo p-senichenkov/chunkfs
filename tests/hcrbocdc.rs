@@ -1,6 +1,6 @@
 #![cfg(feature = "chunkers")]
 
-use chunkfs::chunkers::{HcrboChunker, SizeParams};
+use chunkfs::chunkers::{ChunkerConfig, HcrboChunker};
 use chunkfs::{Chunk, Chunker};
 
 fn chunk_version(chunker: &mut dyn Chunker, data: &[u8]) -> Vec<Chunk> {
@@ -11,12 +11,7 @@ fn chunk_version(chunker: &mut dyn Chunker, data: &[u8]) -> Vec<Chunk> {
 
 #[test]
 fn empty_version_clears_history_through_the_shared_interface() {
-    let mut cdc = HcrboChunker::new(SizeParams {
-        min: 64,
-        avg: 256,
-        max: 2048,
-    })
-    .unwrap();
+    let mut cdc = HcrboChunker::new(ChunkerConfig::new(64, 256, 2048).unwrap());
     let data = [1; 1024];
     let chunks = chunk_version(&mut cdc, &data);
     assert_eq!(chunk_version(&mut cdc, &data), chunks);
